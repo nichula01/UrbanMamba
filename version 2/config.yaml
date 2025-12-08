@@ -1,0 +1,70 @@
+experiment_name: "dual_encoder_upernet_loveda"
+
+data:
+  train_image_dir:
+    - "/storage2/ChangeDetection/Datasets/Loveda/Train/Train/Urban"
+    - "/storage2/ChangeDetection/Datasets/Loveda/Train/Train/Rural"
+  train_mask_dir:
+    - "/storage2/ChangeDetection/Datasets/Loveda/Train/Train/Urban"
+    - "/storage2/ChangeDetection/Datasets/Loveda/Train/Train/Rural"
+  train_nsst_dir:
+    - "/storage2/ChangeDetection/Datasets/Loveda/NSST_27ch/Train/Urban"
+    - "/storage2/ChangeDetection/Datasets/Loveda/NSST_27ch/Train/Rural"
+  val_image_dir:
+    - "/storage2/ChangeDetection/Datasets/Loveda/Val/Val/Urban"
+    - "/storage2/ChangeDetection/Datasets/Loveda/Val/Val/Rural"
+  val_mask_dir:
+    - "/storage2/ChangeDetection/Datasets/Loveda/Val/Val/Urban"
+    - "/storage2/ChangeDetection/Datasets/Loveda/Val/Val/Rural"
+  val_nsst_dir:
+    - "/storage2/ChangeDetection/Datasets/Loveda/NSST_27ch/Val/Urban"
+    - "/storage2/ChangeDetection/Datasets/Loveda/NSST_27ch/Val/Rural"
+  output_dir: "./outputs"
+  num_classes: 7  # LOVEDA has 7 classes (1-7 remapped to 0-6)
+  nsst_channels: 27
+  class_names: ["Background", "Building", "Road", "Water", "Barren", "Forest", "Agricultural"]
+  ignore_index: 255  # Original label 0 (NoData) mapped to 255
+  crop_size: 512
+  base_size: 1024
+
+
+model:
+  fusion: "gated"  # options: gated, concat_proj, add
+  vmamba_backbone: ""  # leave empty to auto-resolve from family+variant
+  vmamba_family: "vmamba"  # options: mambaout or vmamba (if installed)
+  vmamba_variant: "tiny"    # options: tiny, small, base
+  pretrained: true
+
+training:
+  max_iters: 25000
+  batch_size: 12
+  num_workers: 12
+  lr: 0.0001
+  weight_decay: 0.05
+  optimizer: "adamw"
+  warmup_iters: 1500
+  warmup_ratio: 0.1
+  min_lr: 1.0e-6
+  poly_power: 0.9
+  val_interval: 2500
+  checkpoint_interval: 5000
+  grad_clip: 1.0
+  amp: true
+  accumulation_steps: 1
+
+device:
+  device: "cuda"
+  gpu_ids: [1]
+  deterministic: false
+
+resume:
+  checkpoint: ""
+
+logging:
+  save_best_metric: "miou"
+  log_dir: "./outputs/logs"
+  tb_dir: "./outputs/tensorboard"
+  checkpoint_dir: "./outputs/checkpoints"
+  val_pred_dir: "./outputs/val_preds"
+  log_file: "training-2025-12-08-Fixed.log"
+  print_interval: 50
