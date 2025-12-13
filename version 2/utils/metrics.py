@@ -21,7 +21,11 @@ def intersection_and_union(
 ) -> Tuple[np.ndarray, np.ndarray]:
     pred = pred.detach().cpu().numpy().astype(int)
     target = target.detach().cpu().numpy().astype(int)
-    pred[target == ignore_index] = ignore_index
+
+    valid = target != ignore_index
+    pred = pred[valid]
+    target = target[valid]
+
     intersection = np.zeros(num_classes, dtype=np.float64)
     union = np.zeros(num_classes, dtype=np.float64)
     for cls in range(num_classes):
@@ -40,6 +44,27 @@ def mean_iou(intersection: np.ndarray, union: np.ndarray) -> float:
     if not valid.any():
         return 0.0
     return float(iou[valid].mean())
+
+
+def _test_ignore_handling() -> None:
+    # target with ignore pixel
+    target = torch.tensor([[0, 1], [255, 1]])
+    pred_a = torch.tensor([[0, 1], [0, 1]])
+    pred_b = torch.tensor([[0, 1], [2, 1]])  # differs only on ignore pixel
+
+    inter_a, union_a = intersection_and_union(pred_a, target, num_classes=3, ignore_index=255)
+    inter_b, union_b = intersection_and_union(pred_b, target, num_classes=3, ignore_index=255)
+    assert np.allclose(inter_a, inter_b), f"Intersection differs on ignored pixels: {inter_a} vs {inter_b}"
+    assert np.allclose(union_a, union_b), f"Union differs on ignored pixels: {union_a} vs {union_b}"
+
+    acc_a = pixel_accuracy(pred_a, target, ignore_index=255)
+    acc_b = pixel_accuracy(pred_b, target, ignore_index=255)
+    assert np.isclose(acc_a, acc_b), f"Pixel accuracy differs on ignored pixels: {acc_a} vs {acc_b}"
+
+
+if __name__ == "__main__":
+    _test_ignore_handling()
+    print("Ignore handling tests passed.")
 
 
 __all__ = ["pixel_accuracy", "intersection_and_union", "mean_iou"]

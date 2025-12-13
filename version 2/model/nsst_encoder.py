@@ -23,6 +23,7 @@ class NSSTEncoder(nn.Module):
 
     def __init__(self, in_channels: int = 27, base_channels: int = 48):
         super().__init__()
+        self.in_channels = in_channels
         # Align with VMamba channels: [96, 192, 384]
         # Use base_channels=48 to get c1=96, c2=192, c3=384
         c1, c2, c3 = base_channels * 2, base_channels * 4, base_channels * 8

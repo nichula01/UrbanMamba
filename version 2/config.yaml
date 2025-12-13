@@ -21,11 +21,25 @@ data:
     - "/storage2/ChangeDetection/Datasets/Loveda/NSST_27ch/Val/Rural"
   output_dir: "./outputs"
   num_classes: 7  # LOVEDA has 7 classes (1-7 remapped to 0-6)
-  nsst_channels: 27
+  nsst_channels: 27                 # model input channels; set to 12 when using edge12
+  nsst_channel_mode: "all"          # options: all, edge12
+  nsst_channel_indices: null        # optional explicit indices override
+  nsst_raw_channels: 27             # expected raw channels in stored NSST files
+  nsst_normalization: "per_sample"  # options: per_sample, dataset
+  nsst_stats_path: ""               # required if nsst_normalization=dataset
   class_names: ["Background", "Building", "Road", "Water", "Barren", "Forest", "Agricultural"]
   ignore_index: 255  # Original label 0 (NoData) mapped to 255
   crop_size: 512
   base_size: 1024
+  class_aware_sampling:
+    enabled: true
+    rare_classes: ["Barren", "Forest"]  # names for readability
+    rare_class_ids: [4, 5]              # remapped ids (after ignore mapping)
+    oversample_prob: 0.4
+    min_rare_fraction: 0.02
+    max_tries: 10
+    fallback: "random"                  # or "best_effort"
+    ignore_index: 255
 
 
 model:
@@ -34,16 +48,20 @@ model:
   vmamba_family: "vmamba"  # options: mambaout or vmamba (if installed)
   vmamba_variant: "tiny"    # options: tiny, small, base
   pretrained: true
+  pretrained_ckpt_path: ""  # optional local VMamba checkpoint path
+  strict_pretrained: false  # if true, raise when checkpoint missing or mismatched
 
 training:
-  max_iters: 25000
+  max_iters: 40000
   batch_size: 12
   num_workers: 12
-  lr: 0.0001
-  weight_decay: 0.05
   optimizer: "adamw"
-  warmup_iters: 1500
-  warmup_ratio: 0.1
+  base_lr: 0.00006
+  weight_decay: 0.01
+  betas: [0.9, 0.999]
+  backbone_lr_mult: 0.1
+  warmup_iters: 1000
+  warmup_start_lr_mult: 0.1
   min_lr: 1.0e-6
   poly_power: 0.9
   val_interval: 2500
@@ -51,6 +69,22 @@ training:
   grad_clip: 1.0
   amp: true
   accumulation_steps: 1
+  ema:
+    enabled: true
+    decay: 0.9999
+    start_iter: 1000   # start after warmup by default
+  ignore_index: 255
+  loss:
+    name: "ce_dice"            # options: ce, ce_dice
+    ce_weight: 0.7
+    dice_weight: 0.3
+    class_weighting: "median_freq"  # options: none, inverse_freq, median_freq
+    class_weights_path: ""          # optional path to .npy/.json with weights
+    dice_smooth: 1.0
+    dice_eps: 1.0e-6
+  nsst_noise: false          # default: disabled (set true to add noise)
+  nsst_standardize: false    # standardize NSST per sample (recommended if adding noise)
+  nsst_noise_std: 0.05       # stddev of Gaussian noise added to standardized NSST
 
 device:
   device: "cuda"

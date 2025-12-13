@@ -3,7 +3,7 @@ Lightweight NSST-inspired 27-channel transform.
 Approximates multi-scale, multi-orientation responses with fixed filters.
 """
 
-from typing import Iterable, List
+from typing import Iterable, List, Optional, Sequence
 
 import numpy as np
 try:
@@ -60,4 +60,37 @@ def compute_nsst27(rgb: np.ndarray, scales: Iterable[float] = (1.0, 2.0, 4.0)) -
     return nsst
 
 
-__all__ = ["compute_nsst27"]
+def build_nsst_channel_indices(
+    mode: str = "all",
+    indices: Optional[Sequence[int]] = None,
+    raw_channels: int = 27,
+) -> Optional[List[int]]:
+    """
+    Build a list of NSST channel indices based on a mode or explicit indices.
+
+    Modes:
+        - "all": return None (no slicing)
+        - "edge12": select 4 edge-like kernels per scale -> 12 channels total
+    If `indices` is provided, it takes precedence over `mode`.
+    """
+    if indices is not None:
+        idx_list = list(indices)
+    else:
+        mode = (mode or "all").lower()
+        if mode == "all":
+            return None
+        if mode == "edge12":
+            # 4 edge-ish kernels per scale: kx, ky, k45, k135
+            idx_list = [0, 1, 2, 3, 9, 10, 11, 12, 18, 19, 20, 21]
+        else:
+            raise ValueError(f"Unsupported nsst channel mode '{mode}'.")
+
+    if len(idx_list) != len(set(idx_list)):
+        raise ValueError(f"NSST channel indices must be unique; got {idx_list}")
+    if any(i < 0 or i >= raw_channels for i in idx_list):
+        raise ValueError(f"NSST channel indices {idx_list} out of range [0, {raw_channels - 1}]")
+    idx_list = sorted(idx_list)
+    return idx_list
+
+
+__all__ = ["compute_nsst27", "build_nsst_channel_indices"]
