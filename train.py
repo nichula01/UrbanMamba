@@ -120,7 +120,12 @@ def validate(
         # Forward pass (no amp during validation for stability)
         with autocast(enabled=True):
             outputs = model(rgb, nsst)
-            main_out, aux1, aux2 = outputs
+            if isinstance(outputs, dict):
+                main_out = outputs.get('main') or outputs.get('out') or outputs.get('logits')
+            elif isinstance(outputs, (list, tuple)):
+                main_out = outputs[0]
+            else:
+                main_out = outputs
             
             # Resize main output to match mask if needed
             if main_out.shape[-2:] != mask.shape[-2:]:
@@ -217,7 +222,7 @@ def train(config: Config, args):
         ignore_index=255,
         focal_gamma=2.0,
         boundary_weight=0.5,
-        deep_supervision_weights=(1.0, 0.4, 0.4)
+        deep_supervision_weights=(1.0, config.AUX_WEIGHT, 0.0)
     )
     
     # Create evaluator
