@@ -2,7 +2,7 @@
 
 > **Dual-Encoder Semantic Segmentation Model for Remote Sensing**
 > 
-> Combines VMamba-Small (RGB) + SKConv CNN (NSST) with Bi-Directional Cross-Scan Fusion and Hyper-Mamba Decoder
+> Combines VMamba-Small (RGB) + SKConv CNN (NSST) with Bi-Directional Cross-Scan Fusion and a lightweight U-Net decoder
 
 ---
 
@@ -33,25 +33,18 @@
 │                     │ Fused Features                                                 │
 │                     ▼                                                                │
 │          ┌─────────────────────┐                                                    │
-│          │ HyperMambaDecoder   │                                                    │
+│          │  LightUNetDecoder   │                                                    │
 │          │                     │                                                    │
 │          │  ┌───────────────┐  │                                                    │
-│          │  │     PPM       │  │  ◄── Pyramid Pooling Module                       │
-│          │  └───────┬───────┘  │                                                    │
-│          │          ▼          │                                                    │
-│          │  ┌───────────────┐  │                                                    │
-│          │  │ MambaDecoder  │  │  ◄── VSS-style blocks                             │
-│          │  │   Blocks      │  │      with multi-scale context                     │
-│          │  │               │  │                                                    │
-│          │  │  Gated Skips  │  │  ◄── Skip connections gated                       │
-│          │  │               │  │      by frequency features                        │
+│          │  │  Conv Blocks  │  │  ◄── Conv-BN-ReLU blocks                           │
+│          │  │  + UpBlocks   │  │      U-Net style skip concatenation                │
 │          │  └───────┬───────┘  │                                                    │
 │          │          │          │                                                    │
 │          │  ┌───────┴───────┐  │                                                    │
 │          │  │               │  │                                                    │
 │          │  ▼       ▼       ▼  │                                                    │
-│          │ Main   Aux1    Aux2 │  ◄── Deep Supervision                             │
-│          │ Head   Head    Head │      (3 outputs)                                  │
+│          │ Main    Aux       │  ◄── Optional auxiliary head                        │
+│          │ Head    Head      │      (2 outputs)                                    │
 │          └─────────────────────┘                                                    │
 │                     │                                                                │
 │                     ▼                                                                │
@@ -310,154 +303,81 @@ Critical for stable training - normalizes feature distributions before fusion.
 
 ---
 
-### 5. Hyper-Mamba Decoder
+### 5. Light U-Net Decoder
 
-**Source:** `decoder.py` → `HyperMambaDecoder`
+**Source:** `light_decoder.py` → `LightUNetDecoder`
 
-U-Net style decoder with Mamba-style blocks, gated skip connections, and deep supervision.
+Lightweight U-Net style decoder with Conv-BN-ReLU blocks, skip concatenation, and optional auxiliary head.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
-│                         HyperMambaDecoder                               │
+│                         LightUNetDecoder                                │
 ├────────────────────────────────────────────────────────────────────────┤
 │                                                                         │
 │  Inputs:                                                                │
 │    fused_features: [F0, F1, F2, F3] at scales [1/4, 1/8, 1/16, 1/32]   │
-│    freq_features:  [f0, f1, f2, f3] for gated skip connections         │
 │                                                                         │
 │  ┌─────────────────────────────────────────────────────────────────┐   │
-│  │ Bottleneck: PPM (Pyramid Pooling Module)                        │   │
-│  │                                                                  │   │
-│  │   Input: F3 + f3 (combined deep features)                       │   │
-│  │                                                                  │   │
-│  │   ┌──────────────────────────────────────────────────────────┐  │   │
-│  │   │                  Pyramid Pooling                          │  │   │
-│  │   │  ┌─────┐ ┌─────┐ ┌─────┐ ┌─────┐                         │  │   │
-│  │   │  │1×1  │ │2×2  │ │3×3  │ │6×6  │  Pool sizes             │  │   │
-│  │   │  │Pool │ │Pool │ │Pool │ │Pool │                         │  │   │
-│  │   │  └──┬──┘ └──┬──┘ └──┬──┘ └──┬──┘                         │  │   │
-│  │   │     │       │       │       │                             │  │   │
-│  │   │     └───────┴───────┴───────┘                             │  │   │
-│  │   │              │ Upsample + Concat                          │  │   │
-│  │   │              ▼                                            │  │   │
-│  │   │     ┌────────────────┐                                    │  │   │
-│  │   │     │ Conv 3×3 + BN  │                                    │  │   │
-│  │   │     └────────────────┘                                    │  │   │
-│  │   └──────────────────────────────────────────────────────────┘  │   │
-│  │                                                                  │   │
+│  │ Bottleneck: ConvBlock (3×3 + BN + ReLU ×2)                      │   │
+│  │   Input: F3                                                     │   │
 │  │   Output: (N, 256, H/32, W/32)                                  │   │
 │  └─────────────────────────────────────────────────────────────────┘   │
 │                          │                                              │
 │                          ▼                                              │
 │  ┌─────────────────────────────────────────────────────────────────┐   │
-│  │ Decoder Stage 3→2: 1/32 → 1/16                                  │   │
-│  │                                                                  │   │
-│  │   ┌─────────────────────────────────────────────────────────┐   │   │
-│  │   │ GatedSkipConnection                                      │   │   │
-│  │   │   - encoder_feat: lateral(F2)                           │   │   │
-│  │   │   - freq_feat: lateral(f2)  ← Gates the skip            │   │   │
-│  │   │   - gate = σ(Conv([encoder, freq]))                     │   │   │
-│  │   │   - skip = encoder * gate                               │   │   │
-│  │   └─────────────────────────────────────────────────────────┘   │   │
-│  │                          │                                       │   │
-│  │   Upsample 2× + Concat(skip) + MambaDecoderBlock                │   │
-│  │                                                                  │   │
-│  │   Output: (N, 256, H/16, W/16) ─────────────► aux2_feat         │   │
+│  │ UpBlock 3→2: 1/32 → 1/16                                        │   │
+│  │   Upsample 2× + Concat(F2) + ConvBlock                          │   │
+│  │   Output: (N, 256, H/16, W/16)                                  │   │
 │  └─────────────────────────────────────────────────────────────────┘   │
 │                          │                                              │
 │                          ▼                                              │
 │  ┌─────────────────────────────────────────────────────────────────┐   │
-│  │ Decoder Stage 2→1: 1/16 → 1/8                                   │   │
-│  │   GatedSkip(F1, f1) + Upsample + MambaDecoderBlock              │   │
-│  │   Output: (N, 256, H/8, W/8) ──────────────► aux1_feat          │   │
+│  │ UpBlock 2→1: 1/16 → 1/8                                          │   │
+│  │   Upsample 2× + Concat(F1) + ConvBlock                           │   │
+│  │   Output: (N, 128, H/8, W/8) ──────────────► aux_feat            │   │
 │  └─────────────────────────────────────────────────────────────────┘   │
 │                          │                                              │
 │                          ▼                                              │
 │  ┌─────────────────────────────────────────────────────────────────┐   │
-│  │ Decoder Stage 1→0: 1/8 → 1/4                                    │   │
-│  │   GatedSkip(F0, f0) + Upsample + MambaDecoderBlock              │   │
-│  │   Output: (N, 256, H/4, W/4)                                    │   │
+│  │ UpBlock 1→0: 1/8 → 1/4                                           │   │
+│  │   Upsample 2× + Concat(F0) + ConvBlock                           │   │
+│  │   Output: (N, 128, H/4, W/4)                                     │   │
 │  └─────────────────────────────────────────────────────────────────┘   │
 │                          │                                              │
 │                          ▼                                              │
 │  ┌─────────────────────────────────────────────────────────────────┐   │
-│  │ Final Upsample: 1/4 → 1×                                        │   │
-│  │   Bilinear 4× + Conv 3×3 (256→128)                              │   │
-│  │   Output: (N, 128, H, W)                                        │   │
+│  │ Heads                                                          │   │
+│  │   main_head: 1×1 conv on 1/4 features → upsample to 1×          │   │
+│  │   aux_head:  1×1 conv on 1/8 features → upsample to 1× (optional)│   │
 │  └─────────────────────────────────────────────────────────────────┘   │
-│                          │                                              │
-│        ┌─────────────────┼─────────────────┐                           │
-│        │                 │                 │                            │
-│        ▼                 ▼                 ▼                            │
-│   ┌─────────┐      ┌─────────┐      ┌─────────┐                        │
-│   │ aux2    │      │ aux1    │      │  main   │                        │
-│   │ head    │      │ head    │      │  head   │                        │
-│   │ (1/4)   │      │ (1/2)   │      │  (1×)   │                        │
-│   └────┬────┘      └────┬────┘      └────┬────┘                        │
-│        │                │                │                              │
-│        ▼                ▼                ▼                              │
-│   (N,7,H/4,W/4)   (N,7,H/2,W/2)    (N,7,H,W)                           │
 │                                                                         │
-│   Deep Supervision Loss Weights: [0.4, 0.4, 1.0]                       │
+│   Outputs: main (N,7,H,W), aux (N,7,H,W)                                │
 │                                                                         │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-### 6. Mamba Decoder Block
+### 6. U-Net Decoder Blocks
 
-**Source:** `decoder.py` → `MambaDecoderBlock`
+**Source:** `light_decoder.py` → `ConvBlock`, `UpBlock`
 
-VSS-style processing block for the decoder (replaces standard Conv3×3).
+Convolutional blocks for lightweight decoding. No VSS/Mamba blocks are used in UrbanMamba.
 
 ```
 ┌────────────────────────────────────────────────────────────────┐
-│                     MambaDecoderBlock                           │
+│                        ConvBlock                                │
 ├────────────────────────────────────────────────────────────────┤
 │                                                                 │
 │  Input: x (N, C_in, H, W)                                      │
 │                                                                 │
 │  ┌─────────────────────────────────────────────────────────┐   │
-│  │ 1. Normalize + Project                                   │   │
-│  │    x_norm = LayerNorm2d(x)                               │   │
-│  │    identity = input_proj(x_norm)  # if C_in != C_out     │   │
+│  │ 3×3 Conv + BN + ReLU                                     │   │
 │  └─────────────────────────────────────────────────────────┘   │
 │                          │                                      │
 │                          ▼                                      │
 │  ┌─────────────────────────────────────────────────────────┐   │
-│  │ 2. Expand with Gating                                    │   │
-│  │    expanded = Conv1×1(identity) → 4C channels           │   │
-│  │    x1, gate = split(expanded, 2C each)                  │   │
-│  │    x1 = x1 * GELU(gate)                                 │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                          │                                      │
-│                          ▼                                      │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │ 3. Spatial Mixing (Simulates Scan)                      │   │
-│  │    x1 = DWConv 3×3(x1) + BN + GELU                      │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                          │                                      │
-│                          ▼                                      │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │ 4. Multi-Scale Context                                  │   │
-│  │    ctx_3 = DWConv 3×3(x1)                               │   │
-│  │    ctx_5 = DWConv 5×5(x1)                               │   │
-│  │    x1 = x1 + ctx_3 + ctx_5                              │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                          │                                      │
-│                          ▼                                      │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │ 5. Project Back + Attention                             │   │
-│  │    out = Conv1×1(x1) → C channels                       │   │
-│  │    out = ChannelAttention(out)                          │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                          │                                      │
-│                          ▼                                      │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │ 6. Residual with Learnable Scaling                      │   │
-│  │    output = identity + γ * out                          │   │
-│  │    (γ initialized to 0.1)                               │   │
+│  │ 3×3 Conv + BN + ReLU                                     │   │
 │  └─────────────────────────────────────────────────────────┘   │
 │                                                                 │
 │  Output: (N, C_out, H, W)                                      │
@@ -480,14 +400,12 @@ For input size **(N, 3, 640, 640)** RGB and **(N, 27, 640, 640)** NSST:
 | **Freq Encoder** | 0-3 | Same as RGB | Aligned |
 | **LayerNorm2d** | 0-3 | Same as input | Distribution normalization |
 | **Fusion** | 0-3 | Same as encoder | Per-stage fusion |
-| **PPM** | - | (N, 256, 20, 20) | Bottleneck |
-| **Decoder** | up3 | (N, 256, 40, 40) | 1/16 scale |
-| | up2 | (N, 256, 80, 80) | 1/8 scale |
-| | up1 | (N, 256, 160, 160) | 1/4 scale |
-| | final | (N, 128, 640, 640) | Full scale |
+| **Decoder** | bottleneck | (N, 256, 20, 20) | 1/32 scale |
+| | up3 | (N, 256, 40, 40) | 1/16 scale |
+| | up2 | (N, 128, 80, 80) | 1/8 scale |
+| | up1 | (N, 128, 160, 160) | 1/4 scale |
 | **Output** | main | (N, 7, 640, 640) | Segmentation |
-| | aux1 | (N, 7, 640, 640) | Upsampled |
-| | aux2 | (N, 7, 640, 640) | Upsampled |
+| | aux | (N, 7, 640, 640) | Optional |
 
 ---
 
@@ -556,15 +474,15 @@ RGB (3ch)  ──┐                        ┌── NSST (27ch)
                        │
                        ▼
               ┌─────────────────┐
-              │   PPM + Decoder │
-              │   (Gated Skips) │
+              │ LightUNetDecoder│
+              │ (Conv + Upsample)│
               └────────┬────────┘
                        │
           ┌────────────┼────────────┐
           │            │            │
           ▼            ▼            ▼
-       aux2         aux1         main    ← Deep Supervision
-      (×0.4)       (×0.4)       (×1.0)
+        aux          main          ──     ← Optional auxiliary head
+       (×0.4)       (×1.0)
 ```
 
 ---
@@ -572,10 +490,11 @@ RGB (3ch)  ──┐                        ┌── NSST (27ch)
 ## 📁 File Structure
 
 ```
-NSST_Mamba_v2/
+UrbanMamba/
 ├── model.py           # Main NSSTMamba class assembly
 ├── encoders.py        # RGBEncoder (VMamba), FreqEncoder (SKConv)
-├── decoder.py         # HyperMambaDecoder, MambaDecoderBlock, PPM
+├── light_decoder.py   # LightUNetDecoder (U-Net style)
+├── decoder.py         # Legacy HyperMambaDecoder (not used in UrbanMamba)
 ├── parts.py           # LayerNorm2d, SKConv, BiDirectionalCrossScanFusion
 ├── config.py          # Training configuration
 ├── losses.py          # TriBraidLoss (Lovász + Focal + Boundary)
@@ -596,9 +515,9 @@ NSST_Mamba_v2/
 
 4. **LayerNorm2d Fusion**: Normalizes modality distributions before fusion → stable training.
 
-5. **Gated Skip Connections**: Frequency features gate encoder skips → adaptive feature selection.
+5. **U-Net Skip Concatenation**: Decoder uses fused encoder features as skips at each scale.
 
-6. **Deep Supervision**: 3 output heads at different scales → faster convergence, better gradients.
+6. **Auxiliary Head**: Optional aux head from stride-8 features → stronger gradients without heavy decoder cost.
 
 7. **Mamba-Style Decoder**: VSS-like blocks with gating → global context without full attention cost.
 

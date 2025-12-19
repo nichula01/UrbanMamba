@@ -17,7 +17,7 @@ class Config:
     # ============== Paths ==============
     DATA_ROOT: str = "/storage2/ChangeDetection/Datasets/Loveda"
     WEIGHTS_PATH: str = "/storage2/ChangeDetection/NSST-mamba/NSST_Mamba_v2/Vmamba_weights/vssmsmall_dp03_ckpt_epoch_238.pth"
-    OUTPUT_DIR: str = "/storage2/ChangeDetection/NSST-mamba/NSST_Mamba_v2/outputs"
+    OUTPUT_DIR: str = "/storage2/ChangeDetection/NSST-mamba/UrbanMamba/outputs"
     VMAMBA_PATH: str = "/storage2/ChangeDetection/NSST-mamba/NSST_Mamba_v2/VMamba"
     
     # Train/Val paths (relative to DATA_ROOT)
@@ -50,7 +50,7 @@ class Config:
     # ============== Training ==============
     BATCH_SIZE: int = 4  # Reduced for memory efficiency (can increase if more VRAM available)
     CROP_SIZE: int = 640  # Random crop size during training
-    MAX_ITERS: int = 80000  # Total training iterations
+    MAX_ITERS: int = 20000  # Total training iterations
     VAL_INTERVAL: int = 2000  # Validate every N iterations
     CHECKPOINT_INTERVAL: int = 5000  # Save checkpoint every N iterations
     NUM_WORKERS: int = 8  # DataLoader workers
@@ -120,7 +120,7 @@ class Config:
     
     # ============== Device ==============
     DEVICE: str = "cuda"
-    GPU_ID: int = 1  # Use GPU 1
+    GPU_ID: int = 0  # Use GPU 1
     
     # ============== Logging ==============
     LOG_INTERVAL: int = 50
