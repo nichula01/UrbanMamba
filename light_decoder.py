@@ -1,8 +1,8 @@
 """
 Lightweight U-Net style decoder for fused multi-scale features.
 
-Replaces the heavy HyperMamba decoder with simple Conv-BN-ReLU blocks
-and a single auxiliary head for shallow deep supervision.
+Replaces the heavy HyperMamba decoder with lightweight Mamba-style
+VSS-inspired blocks and a single auxiliary head for shallow deep supervision.
 """
 
 import torch
@@ -23,41 +23,60 @@ def _init_weights(module: nn.Module) -> None:
             nn.init.zeros_(m.bias)
 
 
-class ConvBlock(nn.Module):
-    """Two stacked 3x3 Conv-BN-ReLU blocks with optional dropout."""
+class MambaBlock2d(nn.Module):
+    """Mamba-style 2D block with depthwise spatial mixing and gated residual."""
 
     def __init__(
         self,
         in_channels: int,
         out_channels: int,
+        expand_ratio: float = 2.0,
         dropout: float = 0.0,
         norm_layer: nn.Module = nn.BatchNorm2d
     ):
         super().__init__()
+        inner_channels = max(int(out_channels * expand_ratio), 1)
 
-        layers = [
-            nn.Conv2d(in_channels, out_channels, 3, padding=1, bias=False),
-            norm_layer(out_channels),
-            nn.ReLU(inplace=True),
-        ]
+        self.in_proj = (
+            nn.Identity()
+            if in_channels == out_channels
+            else nn.Conv2d(in_channels, out_channels, 1, bias=False)
+        )
+        self.pre_norm = norm_layer(out_channels)
 
-        if dropout > 0:
-            layers.append(nn.Dropout2d(dropout))
+        self.conv1 = nn.Conv2d(out_channels, inner_channels, 1, bias=False)
+        self.bn1 = norm_layer(inner_channels)
+        self.dw_conv = nn.Conv2d(
+            inner_channels, inner_channels, 3, padding=1, groups=inner_channels, bias=False
+        )
+        self.bn_dw = norm_layer(inner_channels)
+        self.conv2 = nn.Conv2d(inner_channels, out_channels, 1, bias=False)
+        self.bn2 = norm_layer(out_channels)
 
-        layers.extend([
-            nn.Conv2d(out_channels, out_channels, 3, padding=1, bias=False),
-            norm_layer(out_channels),
-            nn.ReLU(inplace=True),
-        ])
-
-        self.block = nn.Sequential(*layers)
+        self.gate = nn.Conv2d(out_channels, out_channels, 1, bias=True)
+        self.act = nn.GELU()
+        self.drop = nn.Dropout2d(dropout) if dropout > 0 else nn.Identity()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.block(x)
+        x = self.in_proj(x)
+        x_norm = self.pre_norm(x)
+
+        y = self.conv1(x_norm)
+        y = self.bn1(y)
+        y = self.act(y)
+        y = self.dw_conv(y)
+        y = self.bn_dw(y)
+        y = self.act(y)
+        y = self.conv2(y)
+        y = self.bn2(y)
+
+        gate = torch.sigmoid(self.gate(x_norm))
+        y = self.drop(y * gate)
+        return x + y
 
 
 class UpBlock(nn.Module):
-    """Upsample 2x, concatenate skip, then refine with ConvBlock."""
+    """Upsample 2x, concatenate skip, then refine with MambaBlock2d."""
 
     def __init__(
         self,
@@ -69,7 +88,7 @@ class UpBlock(nn.Module):
     ):
         super().__init__()
         self.upsample = nn.Upsample(scale_factor=2, mode='bilinear', align_corners=False)
-        self.conv = ConvBlock(
+        self.block = MambaBlock2d(
             in_channels + skip_channels,
             out_channels,
             dropout=dropout,
@@ -82,7 +101,7 @@ class UpBlock(nn.Module):
             x = F.interpolate(x, size=skip.shape[2:], mode='bilinear', align_corners=False)
 
         x = torch.cat([x, skip], dim=1)
-        return self.conv(x)
+        return self.block(x)
 
 
 class LightUNetDecoder(nn.Module):
@@ -116,8 +135,8 @@ class LightUNetDecoder(nn.Module):
         base_ch = decoder_channels
         mid_ch = max(decoder_channels // 2, 1)
 
-        # Bottleneck (replace PPM with simple ConvBlock)
-        self.bottleneck = ConvBlock(c3, base_ch, dropout=dropout, norm_layer=norm_layer)
+        # Bottleneck (replace PPM with Mamba-style block)
+        self.bottleneck = MambaBlock2d(c3, base_ch, dropout=dropout, norm_layer=norm_layer)
 
         # Decoder stages
         self.up3 = UpBlock(base_ch, c2, base_ch, dropout=dropout, norm_layer=norm_layer)      # 1/32 -> 1/16
