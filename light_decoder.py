@@ -2,7 +2,7 @@
 Lightweight U-Net style decoder for fused multi-scale features.
 
 Replaces the heavy HyperMamba decoder with lightweight Mamba-style
-VSS-inspired blocks and a single auxiliary head for shallow deep supervision.
+VSS-inspired blocks and a single main head for segmentation.
 """
 
 import torch
@@ -116,7 +116,6 @@ class LightUNetDecoder(nn.Module):
 
     Returns:
         main logits at full resolution
-        optional auxiliary logits at full resolution (from stride-8 features)
     """
 
     def __init__(
@@ -124,7 +123,6 @@ class LightUNetDecoder(nn.Module):
         encoder_channels: Tuple[int, ...] = (96, 192, 384, 768),
         decoder_channels: int = 256,
         num_classes: int = 7,
-        use_aux: bool = True,
         dropout: float = 0.1,
         norm_layer: nn.Module = nn.BatchNorm2d
     ):
@@ -143,21 +141,15 @@ class LightUNetDecoder(nn.Module):
         self.up2 = UpBlock(base_ch, c1, mid_ch, dropout=dropout, norm_layer=norm_layer)       # 1/16 -> 1/8
         self.up1 = UpBlock(mid_ch, c0, mid_ch, dropout=dropout, norm_layer=norm_layer)        # 1/8  -> 1/4
 
-        # Heads
+        # Main head
         self.main_head = nn.Conv2d(mid_ch, num_classes, 1)
-        self.use_aux = use_aux
-        if use_aux:
-            self.aux_head = nn.Conv2d(mid_ch, num_classes, 1)
-        else:
-            self.aux_head = None
-
         _init_weights(self)
 
     def forward(
         self,
         features: List[torch.Tensor],
         target_size: Optional[Tuple[int, int]] = None
-    ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+    ) -> torch.Tensor:
         if len(features) != 4:
             raise ValueError(f"Expected 4 feature maps, got {len(features)}.")
 
@@ -168,19 +160,14 @@ class LightUNetDecoder(nn.Module):
         x1 = self.up2(x2, f1)
         x0 = self.up1(x1, f0)
 
-        # Heads
+        # Main head
         main_out = self.main_head(x0)
-        aux_out = self.aux_head(x1) if self.use_aux else None
-
         # Upsample logits to input resolution
         if target_size is None:
             target_size = (f0.shape[2] * 4, f0.shape[3] * 4)
 
         main_out = F.interpolate(main_out, size=target_size, mode='bilinear', align_corners=False)
-        if aux_out is not None:
-            aux_out = F.interpolate(aux_out, size=target_size, mode='bilinear', align_corners=False)
-
-        return main_out, aux_out
+        return main_out
 
 
 if __name__ == "__main__":
@@ -190,7 +177,6 @@ if __name__ == "__main__":
         encoder_channels=(96, 192, 384, 768),
         decoder_channels=256,
         num_classes=7,
-        use_aux=True,
         dropout=0.1
     ).to(device)
 
@@ -202,10 +188,8 @@ if __name__ == "__main__":
         torch.randn(B, 768, H // 32, W // 32, device=device),
     ]
 
-    main, aux = decoder(fused_feats, target_size=(H, W))
+    main = decoder(fused_feats, target_size=(H, W))
 
     assert main.shape == (B, 7, H, W), f"Main output shape mismatch: {main.shape}"
-    if aux is not None:
-        assert aux.shape == (B, 7, H, W), f"Aux output shape mismatch: {aux.shape}"
 
     print("LightUNetDecoder sanity check passed.")

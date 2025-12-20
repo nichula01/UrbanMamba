@@ -86,7 +86,6 @@ class Config:
     LOVASZ_WEIGHT: float = 1.0
     FOCAL_WEIGHT: float = 1.0
     BOUNDARY_WEIGHT: float = 0.5
-    AUX_WEIGHT: float = 0.4  # Weight for auxiliary outputs
     
     # Focal Loss
     FOCAL_GAMMA: float = 2.0

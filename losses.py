@@ -12,7 +12,7 @@ Formula: L_total = L_Lovasz + L_Focal + 0.5 * L_Boundary
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 
 # =============================================================================
@@ -355,7 +355,7 @@ class BoundaryLoss(nn.Module):
 
 
 # =============================================================================
-# TriBraidLoss (Combined loss with deep supervision)
+# TriBraidLoss (Combined loss)
 # =============================================================================
 
 class TriBraidLoss(nn.Module):
@@ -363,11 +363,6 @@ class TriBraidLoss(nn.Module):
     TriBraidLoss: Combined loss for semantic segmentation.
     
     Formula: L_total = L_Lovasz + L_Focal + 0.5 * L_Boundary
-    
-    For deep supervision:
-    L_DS = w_main * L(main_out) + w_aux1 * L(aux1) + w_aux2 * L(aux2) (aux terms optional)
-    
-    Default weights: (1.0, 0.4, 0.0) for (main, aux1, aux2)
     """
     
     def __init__(
@@ -375,7 +370,6 @@ class TriBraidLoss(nn.Module):
         ignore_index: int = 255,
         focal_gamma: float = 2.0,
         boundary_weight: float = 0.5,
-        deep_supervision_weights: Tuple[float, float, float] = (1.0, 0.4, 0.0),
         class_weights: Optional[torch.Tensor] = None
     ):
         """
@@ -383,14 +377,12 @@ class TriBraidLoss(nn.Module):
             ignore_index: Label index to ignore
             focal_gamma: Gamma for focal loss
             boundary_weight: Weight for boundary loss term
-            deep_supervision_weights: Weights for (main, aux1, aux2) outputs
             class_weights: Optional class weights for focal loss
         """
         super().__init__()
         
         self.ignore_index = ignore_index
         self.boundary_weight = boundary_weight
-        self.ds_weights = deep_supervision_weights
         
         # Initialize component losses
         self.lovasz = LovaszSoftmaxV1(
@@ -409,81 +401,30 @@ class TriBraidLoss(nn.Module):
             ignore_index=ignore_index
         )
 
-    def _resize_labels(self, labels: torch.Tensor, target_shape: Tuple[int, int]) -> torch.Tensor:
-        """Resize labels (nearest neighbor) if spatial sizes differ."""
-        if labels.shape[-2:] == target_shape:
-            return labels
-        return F.interpolate(
-            labels.unsqueeze(1).float(),
-            size=target_shape,
-            mode='nearest'
-        ).squeeze(1).long()
-
-    def _unpack_outputs(
-        self,
-        outputs: Tuple[torch.Tensor, ...]
-    ) -> Tuple[torch.Tensor, List[torch.Tensor]]:
-        """Support tuples/lists/dicts with optional auxiliary outputs."""
-        if isinstance(outputs, dict):
-            main_out = outputs.get('main') or outputs.get('out') or outputs.get('logits')
-            if main_out is None:
-                raise ValueError("Outputs dict must contain 'main' logits.")
-            aux_candidates = [outputs.get(k) for k in ['aux', 'aux1', 'aux2'] if k in outputs]
-            aux_outputs = [a for a in aux_candidates if a is not None]
-        elif isinstance(outputs, (list, tuple)):
-            if len(outputs) == 0:
-                raise ValueError("Outputs tuple must contain at least main logits.")
-            main_out = outputs[0]
-            aux_outputs = [o for o in outputs[1:] if o is not None]
-        elif torch.is_tensor(outputs):
-            main_out = outputs
-            aux_outputs = []
-        else:
-            raise TypeError(f"Unsupported outputs type: {type(outputs)}")
-
-        return main_out, aux_outputs
-
     def forward(
         self,
-        outputs: Tuple[torch.Tensor, ...],
+        logits: torch.Tensor,
         labels: torch.Tensor
     ) -> Tuple[torch.Tensor, dict]:
         """
-        Compute TriBraidLoss with deep supervision.
+        Compute TriBraidLoss.
         
         Args:
-            outputs: Tuple/list/dict with main logits and optional aux logits
-                     All outputs are [N, C, H, W] (aux can be lower-res)
+            logits: [N, C, H, W] raw predictions
             labels: [N, H, W] ground truth labels
             
         Returns:
             Tuple of (total_loss, loss_dict with component values)
         """
-        main_out, aux_outputs = self._unpack_outputs(outputs)
-        N, C, H, W = main_out.shape
+        if not torch.is_tensor(logits):
+            raise TypeError(f"Expected logits tensor, got {type(logits)}")
 
-        loss_lovasz_main = self.lovasz(main_out, labels)
-        loss_focal_main = self.focal(main_out, labels)
-        loss_boundary_main = self.boundary(main_out, labels)
+        loss_lovasz_main = self.lovasz(logits, labels)
+        loss_focal_main = self.focal(logits, labels)
+        loss_boundary_main = self.boundary(logits, labels)
         loss_main = loss_lovasz_main + loss_focal_main + self.boundary_weight * loss_boundary_main
 
-        w_main = self.ds_weights[0] if len(self.ds_weights) > 0 else 1.0
-        total_loss = w_main * loss_main
-
-        aux_losses: List[torch.Tensor] = []
-        for idx, aux_out in enumerate(aux_outputs):
-            resized_labels = self._resize_labels(labels, aux_out.shape[2:])
-
-            loss_lovasz_aux = self.lovasz(aux_out, resized_labels)
-            loss_focal_aux = self.focal(aux_out, resized_labels)
-            loss_boundary_aux = self.boundary(aux_out, resized_labels)
-
-            loss_aux = loss_lovasz_aux + loss_focal_aux + self.boundary_weight * loss_boundary_aux
-            aux_losses.append(loss_aux)
-
-            weight_idx = idx + 1
-            weight = self.ds_weights[weight_idx] if weight_idx < len(self.ds_weights) else 0.0
-            total_loss = total_loss + weight * loss_aux
+        total_loss = loss_main
 
         loss_dict = {
             'total': total_loss.item(),
@@ -492,11 +433,5 @@ class TriBraidLoss(nn.Module):
             'focal': loss_focal_main.item(),
             'boundary': loss_boundary_main.item()
         }
-
-        for idx, loss_aux in enumerate(aux_losses):
-            loss_dict[f'aux{idx + 1}'] = loss_aux.item()
-
-        if not aux_losses:
-            loss_dict['aux1'] = 0.0
 
         return total_loss, loss_dict
