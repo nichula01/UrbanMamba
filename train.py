@@ -119,33 +119,23 @@ def validate(
         
         # Forward pass (no amp during validation for stability)
         with autocast(enabled=True):
-            outputs = model(rgb, nsst)
-            if isinstance(outputs, dict):
-                main_out = outputs.get('main') or outputs.get('out') or outputs.get('logits')
-            elif isinstance(outputs, (list, tuple)):
-                main_out = outputs[0]
-            else:
-                main_out = outputs
-            
-            # Resize main output to match mask if needed
-            if main_out.shape[-2:] != mask.shape[-2:]:
-                main_out_resized = F.interpolate(
-                    main_out,
+            logits = model(rgb, nsst)
+            if logits.shape[-2:] != mask.shape[-2:]:
+                logits = F.interpolate(
+                    logits,
                     size=mask.shape[-2:],
                     mode='bilinear',
                     align_corners=False
                 )
-            else:
-                main_out_resized = main_out
         
         # Get predictions
-        pred = main_out_resized.argmax(dim=1)
+        pred = logits.argmax(dim=1)
         
         # Update evaluator
         evaluator.update(pred, mask)
         
         # Compute loss for logging
-        loss, _ = criterion(outputs, mask)
+        loss, _ = criterion(logits, mask)
         loss_meter.update(loss.item())
     
     # Get metrics
@@ -221,8 +211,7 @@ def train(config: Config, args):
     criterion = TriBraidLoss(
         ignore_index=255,
         focal_gamma=2.0,
-        boundary_weight=0.5,
-        deep_supervision_weights=(1.0, config.AUX_WEIGHT, 0.0)
+        boundary_weight=0.5
     )
     
     # Create evaluator
@@ -277,8 +266,8 @@ def train(config: Config, args):
         optimizer.zero_grad()
         
         with autocast(enabled=True):
-            outputs = model(rgb, nsst)
-            loss, loss_dict = criterion(outputs, mask)
+            logits = model(rgb, nsst)
+            loss, loss_dict = criterion(logits, mask)
         
         # Backward pass with gradient scaling
         scaler.scale(loss).backward()

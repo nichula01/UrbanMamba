@@ -5,7 +5,7 @@ Complete NSSTMamba segmentation model combining:
 - RGBEncoder (VMamba-Small)
 - FreqEncoder (SKConv CNN)
 - BiDirectionalCrossScanFusion (Multi-stage)
-- Lightweight convolutional decoder (U-Net style) with optional auxiliary head
+- Lightweight U-Net decoder with Mamba-style blocks
 
 Critical: Modality Gap Fix via LayerNorm2d before fusion.
 """
@@ -28,7 +28,7 @@ class NSSTMamba(nn.Module):
     - VMamba-Small for RGB spatial features
     - SKConv CNN for NSST frequency features
     - Multi-scale bi-directional fusion
-    - Lightweight U-Net decoder with optional deep supervision
+    - Lightweight U-Net decoder with Mamba-style blocks
     
     Key Innovation: Modality Gap Fix
     - Apply LayerNorm2d to both RGB and Frequency features before fusion
@@ -93,8 +93,7 @@ class NSSTMamba(nn.Module):
         self.decoder = LightUNetDecoder(
             encoder_channels=encoder_dims,
             decoder_channels=decoder_channels,
-            num_classes=num_classes,
-            use_aux=True
+            num_classes=num_classes
         )
         
         self._init_fusion_weights()
@@ -114,20 +113,16 @@ class NSSTMamba(nn.Module):
     def forward(
         self,
         rgb: torch.Tensor,
-        nsst: torch.Tensor,
-        return_features: bool = False
-    ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+        nsst: torch.Tensor
+    ) -> torch.Tensor:
         """
         Forward pass with modality gap fix.
         
         Args:
             rgb: (N, 3, H, W) RGB input
             nsst: (N, 27, H, W) NSST frequency features
-            return_features: If True, also return intermediate features
-        
         Returns:
             main_out: (N, num_classes, H, W) Main segmentation output
-            aux: (N, num_classes, H, W) Optional auxiliary output from stride-8 features
         """
         # Get target size for output
         target_size = rgb.shape[2:]
@@ -157,19 +152,11 @@ class NSSTMamba(nn.Module):
         
         # ============== Decode ==============
         # Pass fused fused pyramid through lightweight decoder
-        main_out, aux_out = self.decoder(
+        main_out = self.decoder(
             fused_features,
             target_size=target_size
         )
-        
-        if return_features:
-            return main_out, aux_out, {
-                'rgb_features': rgb_features,
-                'freq_features': freq_features,
-                'fused_features': fused_features
-            }
-        
-        return main_out, aux_out
+        return main_out
     
     def get_param_groups(
         self,
@@ -257,13 +244,13 @@ class NSSTMamba(nn.Module):
         self.eval()
         
         # Forward pass
-        main_out, _ = self.forward(rgb, nsst)
+        main_out = self.forward(rgb, nsst)
         
         if flip_tta:
             # Horizontal flip
             rgb_flip = torch.flip(rgb, dims=[-1])
             nsst_flip = torch.flip(nsst, dims=[-1])
-            main_flip, _ = self.forward(rgb_flip, nsst_flip)
+            main_flip = self.forward(rgb_flip, nsst_flip)
             main_flip = torch.flip(main_flip, dims=[-1])
             
             # Average
@@ -313,13 +300,11 @@ if __name__ == "__main__":
     nsst = torch.randn(2, 27, 640, 640).to(device)
     
     with torch.cuda.amp.autocast(enabled=True):
-        main_out, aux = model(rgb, nsst)
+        main_out = model(rgb, nsst)
     
     print(f"RGB input: {rgb.shape}")
     print(f"NSST input: {nsst.shape}")
     print(f"Main output: {main_out.shape}")
-    if aux is not None:
-        print(f"Aux output: {aux.shape}")
     
     # Test parameter groups
     print("\nTesting parameter groups...")

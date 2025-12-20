@@ -1,8 +1,8 @@
 """
 Lightweight U-Net style decoder for fused multi-scale features.
 
-Replaces the heavy HyperMamba decoder with simple Conv-BN-ReLU blocks
-and a single auxiliary head for shallow deep supervision.
+Replaces the heavy HyperMamba decoder with lightweight Mamba-style blocks
+and addition-based skip fusion for a single main output.
 """
 
 import torch
@@ -23,41 +23,60 @@ def _init_weights(module: nn.Module) -> None:
             nn.init.zeros_(m.bias)
 
 
-class ConvBlock(nn.Module):
-    """Two stacked 3x3 Conv-BN-ReLU blocks with optional dropout."""
+class MambaBlock2d(nn.Module):
+    """Mamba-style 2D block with depthwise mixing and gated residual."""
 
     def __init__(
         self,
         in_channels: int,
         out_channels: int,
-        dropout: float = 0.0,
-        norm_layer: nn.Module = nn.BatchNorm2d
+        norm_layer: nn.Module = nn.BatchNorm2d,
+        expand_ratio: float = 2.0,
+        drop: float = 0.0
     ):
         super().__init__()
+        inner_channels = max(int(out_channels * expand_ratio), 1)
 
-        layers = [
-            nn.Conv2d(in_channels, out_channels, 3, padding=1, bias=False),
-            norm_layer(out_channels),
-            nn.ReLU(inplace=True),
-        ]
+        self.res_proj = (
+            nn.Identity()
+            if in_channels == out_channels
+            else nn.Conv2d(in_channels, out_channels, 1, bias=False)
+        )
+        self.pre_norm = norm_layer(out_channels)
 
-        if dropout > 0:
-            layers.append(nn.Dropout2d(dropout))
+        self.expand = nn.Conv2d(out_channels, inner_channels, 1, bias=False)
+        self.expand_norm = norm_layer(inner_channels)
+        self.depthwise = nn.Conv2d(
+            inner_channels, inner_channels, 3, padding=1, groups=inner_channels, bias=False
+        )
+        self.depthwise_norm = norm_layer(inner_channels)
+        self.project = nn.Conv2d(inner_channels, out_channels, 1, bias=False)
+        self.project_norm = norm_layer(out_channels)
 
-        layers.extend([
-            nn.Conv2d(out_channels, out_channels, 3, padding=1, bias=False),
-            norm_layer(out_channels),
-            nn.ReLU(inplace=True),
-        ])
-
-        self.block = nn.Sequential(*layers)
+        self.gate = nn.Conv2d(out_channels, out_channels, 1, bias=True)
+        self.act = nn.GELU()
+        self.drop = nn.Dropout2d(drop) if drop > 0 else nn.Identity()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.block(x)
+        x_res = self.res_proj(x)
+        x_norm = self.pre_norm(x_res)
+
+        y = self.expand(x_norm)
+        y = self.expand_norm(y)
+        y = self.act(y)
+        y = self.depthwise(y)
+        y = self.depthwise_norm(y)
+        y = self.act(y)
+        y = self.project(y)
+        y = self.project_norm(y)
+
+        gate = torch.sigmoid(self.gate(x_norm))
+        y = self.drop(y * gate)
+        return x_res + y
 
 
 class UpBlock(nn.Module):
-    """Upsample 2x, concatenate skip, then refine with ConvBlock."""
+    """Upsample 2x, add skip after projection, then refine with MambaBlock2d."""
 
     def __init__(
         self,
@@ -69,11 +88,29 @@ class UpBlock(nn.Module):
     ):
         super().__init__()
         self.upsample = nn.Upsample(scale_factor=2, mode='bilinear', align_corners=False)
-        self.conv = ConvBlock(
-            in_channels + skip_channels,
+        self.x_proj = (
+            nn.Identity()
+            if in_channels == out_channels
+            else nn.Sequential(
+                nn.Conv2d(in_channels, out_channels, 1, bias=False),
+                norm_layer(out_channels),
+                nn.GELU()
+            )
+        )
+        self.skip_proj = (
+            nn.Identity()
+            if skip_channels == out_channels
+            else nn.Sequential(
+                nn.Conv2d(skip_channels, out_channels, 1, bias=False),
+                norm_layer(out_channels),
+                nn.GELU()
+            )
+        )
+        self.block = MambaBlock2d(
             out_channels,
-            dropout=dropout,
-            norm_layer=norm_layer
+            out_channels,
+            norm_layer=norm_layer,
+            drop=dropout
         )
 
     def forward(self, x: torch.Tensor, skip: torch.Tensor) -> torch.Tensor:
@@ -81,8 +118,10 @@ class UpBlock(nn.Module):
         if x.shape[2:] != skip.shape[2:]:
             x = F.interpolate(x, size=skip.shape[2:], mode='bilinear', align_corners=False)
 
-        x = torch.cat([x, skip], dim=1)
-        return self.conv(x)
+        x = self.x_proj(x)
+        skip = self.skip_proj(skip)
+        x = x + skip
+        return self.block(x)
 
 
 class LightUNetDecoder(nn.Module):
@@ -97,7 +136,6 @@ class LightUNetDecoder(nn.Module):
 
     Returns:
         main logits at full resolution
-        optional auxiliary logits at full resolution (from stride-8 features)
     """
 
     def __init__(
@@ -105,7 +143,6 @@ class LightUNetDecoder(nn.Module):
         encoder_channels: Tuple[int, ...] = (96, 192, 384, 768),
         decoder_channels: int = 256,
         num_classes: int = 7,
-        use_aux: bool = True,
         dropout: float = 0.1,
         norm_layer: nn.Module = nn.BatchNorm2d
     ):
@@ -116,21 +153,21 @@ class LightUNetDecoder(nn.Module):
         base_ch = decoder_channels
         mid_ch = max(decoder_channels // 2, 1)
 
-        # Bottleneck (replace PPM with simple ConvBlock)
-        self.bottleneck = ConvBlock(c3, base_ch, dropout=dropout, norm_layer=norm_layer)
+        # Bottleneck (Mamba-style block)
+        self.bottleneck = MambaBlock2d(
+            c3,
+            base_ch,
+            norm_layer=norm_layer,
+            drop=dropout
+        )
 
         # Decoder stages
         self.up3 = UpBlock(base_ch, c2, base_ch, dropout=dropout, norm_layer=norm_layer)      # 1/32 -> 1/16
         self.up2 = UpBlock(base_ch, c1, mid_ch, dropout=dropout, norm_layer=norm_layer)       # 1/16 -> 1/8
         self.up1 = UpBlock(mid_ch, c0, mid_ch, dropout=dropout, norm_layer=norm_layer)        # 1/8  -> 1/4
 
-        # Heads
+        # Main head
         self.main_head = nn.Conv2d(mid_ch, num_classes, 1)
-        self.use_aux = use_aux
-        if use_aux:
-            self.aux_head = nn.Conv2d(mid_ch, num_classes, 1)
-        else:
-            self.aux_head = None
 
         _init_weights(self)
 
@@ -138,7 +175,7 @@ class LightUNetDecoder(nn.Module):
         self,
         features: List[torch.Tensor],
         target_size: Optional[Tuple[int, int]] = None
-    ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+    ) -> torch.Tensor:
         if len(features) != 4:
             raise ValueError(f"Expected 4 feature maps, got {len(features)}.")
 
@@ -149,19 +186,15 @@ class LightUNetDecoder(nn.Module):
         x1 = self.up2(x2, f1)
         x0 = self.up1(x1, f0)
 
-        # Heads
+        # Main head
         main_out = self.main_head(x0)
-        aux_out = self.aux_head(x1) if self.use_aux else None
 
         # Upsample logits to input resolution
         if target_size is None:
             target_size = (f0.shape[2] * 4, f0.shape[3] * 4)
 
         main_out = F.interpolate(main_out, size=target_size, mode='bilinear', align_corners=False)
-        if aux_out is not None:
-            aux_out = F.interpolate(aux_out, size=target_size, mode='bilinear', align_corners=False)
-
-        return main_out, aux_out
+        return main_out
 
 
 if __name__ == "__main__":
@@ -171,7 +204,6 @@ if __name__ == "__main__":
         encoder_channels=(96, 192, 384, 768),
         decoder_channels=256,
         num_classes=7,
-        use_aux=True,
         dropout=0.1
     ).to(device)
 
@@ -183,10 +215,8 @@ if __name__ == "__main__":
         torch.randn(B, 768, H // 32, W // 32, device=device),
     ]
 
-    main, aux = decoder(fused_feats, target_size=(H, W))
+    main = decoder(fused_feats, target_size=(H, W))
 
     assert main.shape == (B, 7, H, W), f"Main output shape mismatch: {main.shape}"
-    if aux is not None:
-        assert aux.shape == (B, 7, H, W), f"Aux output shape mismatch: {aux.shape}"
 
     print("LightUNetDecoder sanity check passed.")
