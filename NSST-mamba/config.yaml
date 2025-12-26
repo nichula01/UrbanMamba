@@ -1,0 +1,51 @@
+experiment_name: "dual_encoder_upernet_loveda"
+
+data:
+  train_image_dir: "/storage2/ChangeDetection/Datasets/Loveda/Train/Train"
+  train_mask_dir: "/storage2/ChangeDetection/Datasets/Loveda/Train/Train"
+  train_nsst_dir: "/storage2/ChangeDetection/Datasets/Loveda/NSST_27ch/Train"
+  val_image_dir: "/storage2/ChangeDetection/Datasets/Loveda/Val/Val"
+  val_mask_dir: "/storage2/ChangeDetection/Datasets/Loveda/Val/Val"
+  val_nsst_dir: "/storage2/ChangeDetection/Datasets/Loveda/NSST_27ch/Val"
+  output_dir: "./outputs"
+  num_classes: 7
+  nsst_channels: 27
+  class_names: ["Background", "Building", "Road", "Water", "Barren", "Forest", "Agricultural"]
+  ignore_index: 255
+  crop_size: 512
+  base_size: 640
+
+model:
+  fusion: "gated"  # options: gated, concat_proj, add
+  vmamba_backbone: ""  # leave empty to auto-resolve from family+variant
+  vmamba_family: "mambaout"  # options: mambaout or vmamba (if installed)
+  vmamba_variant: "small"    # options: tiny, small, base
+  pretrained: true
+
+training:
+  max_iters: 80000
+  batch_size: 4
+  num_workers: 4
+  lr: 0.0001
+  weight_decay: 0.0001
+  optimizer: "adamw"
+  warmup_iters: 1500
+  warmup_ratio: 0.1
+  min_lr: 1.0e-6
+  val_interval: 2000
+  checkpoint_interval: 5000
+  grad_clip: 1.0
+  amp: true
+  accumulation_steps: 1
+
+device:
+  device: "cuda"
+  gpu_ids: [0]
+  deterministic: false
+
+resume:
+  checkpoint: ""
+
+logging:
+  save_best_metric: "miou"
+  print_interval: 50
